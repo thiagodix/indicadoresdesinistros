@@ -1261,7 +1261,7 @@
   // quebrar.
   function buildDetailTable(rows, regIndex, analystIndex, gerenteIndex, detail) {
     if (!detail) {
-      return '<div class="card detail-table-card"><div class="detail-table-empty">Dados de detalhe (Processo, Cliente, CNPJ etc.) não disponíveis para este snapshot.</div></div>';
+      return '<div class="card detail-table-card"><div class="detail-table-empty">A lista de processos deste envio não está disponível. ' + esc(detailProblem) + ' Depois de corrigir, reenvie a planilha.</div></div>';
     }
     if (!rows.length) {
       return '<div class="card detail-table-card"><div class="detail-table-empty">Nenhum processo neste recorte.</div></div>';
@@ -1955,6 +1955,21 @@
 
   processBtn.addEventListener("click", processAndSave);
 
+  var lastUploadDetail = null; // lista do envio feito nesta aba: vale mesmo se o banco recusar
+  var detailProblem = "";      // motivo de a lista de processos nao estar disponivel
+  function errText(err) { return String((err && (err.message || err.code)) || err || "erro desconhecido"); }
+  // so usa a lista se ela tiver exatamente as mesmas linhas do envio (evita numero trocado)
+  function detailMatches(detail, doc) {
+    return !!(detail && Array.isArray(detail.detailRows) && doc && detail.detailRows.length === doc.data.rowData.length);
+  }
+  function resolveDetail(fromDb, readErr) {
+    detailProblem = "";
+    if (detailMatches(fromDb, sourceDoc)) return fromDb;
+    if (lastUploadDetail && sourceDoc && lastUploadDetail.uploadedAt === sourceDoc.data.uploadedAt && detailMatches(lastUploadDetail, sourceDoc)) return lastUploadDetail;
+    detailProblem = readErr ? "O banco recusou a leitura da lista (" + errText(readErr) + ")."
+      : fromDb ? "A lista salva no banco é de outro envio." : "O banco não devolveu nenhuma lista de processos (tabela snapshot_details vazia ou bloqueada).";
+    return null;
+  }
   function doSave(indicators, label, db) {
     var uploadedAt = new Date().toISOString();
     // dados de detalhe (clique para listar processos) vão num documento SEPARADO do
@@ -1985,15 +2000,22 @@
       // recarregar — chamar loadAndRender antes disso criava uma corrida: a releitura
       // podia rodar antes do documento de detalhe existir de verdade no banco, fazendo
       // a tabela aparecer como "não disponível" mesmo quando o salvamento ia dar certo.
+      lastUploadDetail = detailPayload;
+      var detailSaveErr = null;
       return db.collection("snapshot_details").add(detailPayload).catch(function (err) {
+        detailSaveErr = err;
         console.error("[detalhe] ERRO ao salvar os dados de detalhe (tabela de processos ficará indisponível para este snapshot):", err);
       }).then(function () {
         uplStep("save", "done", "");
         setStatus(icoSpan("check") + " Envio \"" + esc(label) + "\" salvo e painel atualizado.", "ok");
         toast("Envio \"" + label + "\" salvo: " + fmt(indicators.total) + " processos. Painel atualizado." + (indicators.totalSemAbertura ? " " + fmt(indicators.totalSemAbertura) + " " + plural(indicators.totalSemAbertura, "linha sem data de abertura ficou", "linhas sem data de abertura ficaram") + " de fora." : ""));
-        uploadCard.classList.add("collapsed");
+        if (detailSaveErr) {
+          uplStep("save", "fail", "lista não salva");
+          setStatus(icoSpan("alertTriangle") + " Os indicadores foram salvos, mas a <strong>lista de processos não</strong>. Os números dos processos aparecem só nesta aba, até você fechar ou recarregar a página. Motivo: " + esc(errText(detailSaveErr)), "err");
+        } else uploadCard.classList.add("collapsed");
+        var keepUploadOpen = !!detailSaveErr;
         dateFilter.value = ""; // volta a usar a data de abertura mais recente do novo upload
-        loadAndRender(db);
+        loadAndRender(db, keepUploadOpen);
       });
     }).catch(function (err) {
       uplStep("save", "fail", "");
@@ -2691,7 +2713,7 @@
     return { uploadedAt: doc.uploadedAt, items: items, aggregates: computeBacklogAggregates(items) };
   }
 
-  function loadAndRender(db) {
+  function loadAndRender(db, keepUploadOpen) {
     currentDb = db;
     showSkeleton();
     // backlog de melhorias é independente do fluxo principal de indicadores — busca em
@@ -2756,7 +2778,7 @@
       tabNav.style.display = "flex";
       toolbarRow.style.display = "flex";
       compareGroup.style.display = "flex";
-      uploadCard.classList.add("collapsed");
+      if (!keepUploadOpen) uploadCard.classList.add("collapsed");
       document.getElementById("uplTitle").textContent = "Atualizar dados da operação";
       document.getElementById("uploadCloseBtn").hidden = false;
       setupDateFilterRange();
@@ -2784,11 +2806,11 @@
       sourceDetail = null;
       if (sourceDoc) {
         db.collection("snapshot_details").orderBy("uploadedAt", "desc").limit(1).get().then(function (detailSnap) {
-          sourceDetail = detailSnap.docs.length ? detailSnap.docs[0].data() : null;
+          sourceDetail = resolveDetail(detailSnap.docs.length ? detailSnap.docs[0].data() : null, null);
           renderDashboard();
         }).catch(function (err) {
           console.error("[detalhe] erro ao buscar a colecao snapshot_details:", err);
-          sourceDetail = null;
+          sourceDetail = resolveDetail(null, err);
           renderDashboard();
         });
       } else {
@@ -3173,7 +3195,12 @@
       var suf = mode === "reguladora" ? (it.analistas.length ? " (analista: " + it.analistas.join(", ") + ")" : "") : (outros.length ? " (compartilhado com " + outros.join(", ") + ")" : "");
       return "• " + (it.processo ? it.processo : "processo") + (it.cliente ? " – " + it.cliente : "") + " – " + it.dias + " " + plural(it.dias, "dia", "dias") + " em aberto" + suf;
     });
-    if (n > MAX) lines.push("• … e mais " + (n - MAX) + " no painel.");
+    if (!g.items.some(function (it) { return it.processo; })) {
+      // sem a lista de processos: resumo por tempo em aberto, em vez de linhas sem numero
+      var fx = [["mais de 60 dias em aberto", function (d) { return d > 60; }], ["de 31 a 60 dias em aberto", function (d) { return d > 30 && d <= 60; }], ["até 30 dias em aberto", function (d) { return d <= 30; }]];
+      lines = fx.map(function (f) { return [g.items.filter(function (it) { return f[1](it.dias); }).length, f[0]]; })
+        .filter(function (x) { return x[0]; }).map(function (x) { return "• " + x[0] + " " + plural(x[0], "processo", "processos") + ": " + x[1]; });
+    } else if (n > MAX) lines.push("• … e mais " + (n - MAX) + " no painel.");
     var close = mode === "reguladora" ? "Pedimos um retorno sobre o andamento e, se faltar algo, quais documentos estão pendentes. Obrigado!" : (semAnalista ? "Precisamos definir um responsável para cada um. Obrigado!" : "Pode me dar um retorno sobre o andamento de cada um? Obrigado!");
     return [greet, "", intro, ""].concat(lines).concat(["", close]).join("\n");
   }
@@ -3185,7 +3212,7 @@
       body.querySelector("#cobSum").textContent = r.total ? (fmt(r.total) + " " + plural(r.total, "processo atrasado", "processos atrasados") + " em " + r.groups.length + " " + plural(r.groups.length, "grupo", "grupos") + (activeFilters.length ? " (com os filtros atuais)" : "")) : "";
       var list = body.querySelector("#cobList");
       if (!r.total) { list.innerHTML = '<div class="cob-empty">' + icoSpan("checkCircle") + ' Nenhum processo atrasado no recorte atual.</div>'; return; }
-      var h = r.hasDetail ? "" : '<div class="cob-warn">' + icoSpan("alertTriangle") + ' Os números dos processos não estão disponíveis para este envio — as mensagens trazem só as quantidades. Reenvie a planilha para incluir a lista.</div>';
+      var h = r.hasDetail ? "" : '<div class="cob-warn">' + icoSpan("alertTriangle") + ' Os números dos processos não estão disponíveis para este envio; as mensagens trazem só as quantidades. ' + esc(detailProblem) + ' Depois de corrigir, reenvie a planilha.</div>';
       r.groups.forEach(function (g, i) {
         var msg = cobrancaMessage(g, cobMode);
         h += '<div class="cob-block"><div class="cob-title"><strong>' + esc(g.name) + '</strong><span>' + g.items.length + ' ' + plural(g.items.length, "processo", "processos") + '</span></div>' +
