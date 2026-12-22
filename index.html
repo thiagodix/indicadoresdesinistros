@@ -1310,6 +1310,7 @@
     var shown = resolved.slice(pageStart, pageStart + DETAIL_PAGE_SIZE);
 
     var html = '<div class="card detail-table-card">';
+    if (detail.partial) html += '<div class="detail-table-empty">Cliente, CNPJ, apólice, nº na reguladora e seguradora não estão disponíveis no banco para este envio. Os números dos processos estão completos.</div>';
     html += '<div class="table-scroll"><table class="detail-table"><thead><tr>';
     COLS.forEach(function (c) {
       var arrow = detailSortCol === c.key ? (detailSortDir === "desc" ? " ▼" : " ▲") : "";
@@ -1966,6 +1967,10 @@
     detailProblem = "";
     if (detailMatches(fromDb, sourceDoc)) return fromDb;
     if (lastUploadDetail && sourceDoc && lastUploadDetail.uploadedAt === sourceDoc.data.uploadedAt && detailMatches(lastUploadDetail, sourceDoc)) return lastUploadDetail;
+    var nums = sourceDoc && sourceDoc.data.procNums;
+    if (Array.isArray(nums) && nums.length === sourceDoc.data.rowData.length) {
+      return { partial: true, clienteIndex: [], seguradoraIndex: [], detailRows: nums.map(function (n) { return [-1, -1, n, "", ""]; }) };
+    }
     detailProblem = readErr ? "O banco recusou a leitura da lista (" + errText(readErr) + ")."
       : fromDb ? "A lista salva no banco é de outro envio." : "O banco não devolveu nenhuma lista de processos (tabela snapshot_details vazia ou bloqueada).";
     return null;
@@ -1984,6 +1989,9 @@
       label: label,
       uploadedAt: uploadedAt,
     });
+    // so o numero de cada processo (sem cliente nem CNPJ) segue com os indicadores: a cobranca e
+    // a lista funcionam mesmo se a tabela de detalhe estiver indisponivel
+    mainPayload.procNums = detailRows.map(function (r) { return r[2]; });
     delete mainPayload.detailRows;
     delete mainPayload.clienteIndex;
     delete mainPayload.seguradoraIndex;
@@ -2010,8 +2018,8 @@
         setStatus(icoSpan("check") + " Envio \"" + esc(label) + "\" salvo e painel atualizado.", "ok");
         toast("Envio \"" + label + "\" salvo: " + fmt(indicators.total) + " processos. Painel atualizado." + (indicators.totalSemAbertura ? " " + fmt(indicators.totalSemAbertura) + " " + plural(indicators.totalSemAbertura, "linha sem data de abertura ficou", "linhas sem data de abertura ficaram") + " de fora." : ""));
         if (detailSaveErr) {
-          uplStep("save", "fail", "lista não salva");
-          setStatus(icoSpan("alertTriangle") + " Os indicadores foram salvos, mas a <strong>lista de processos não</strong>. Os números dos processos aparecem só nesta aba, até você fechar ou recarregar a página. Motivo: " + esc(errText(detailSaveErr)), "err");
+          uplStep("save", "fail", "sem dados de cliente");
+          setStatus(icoSpan("alertTriangle") + " Os indicadores foram salvos, mas os <strong>dados de cliente de cada processo não</strong>. Os números dos processos estão salvos, mas cliente, CNPJ, apólice e seguradora aparecem só nesta aba, até você recarregar a página. Motivo: " + esc(errText(detailSaveErr)), "err");
         } else uploadCard.classList.add("collapsed");
         var keepUploadOpen = !!detailSaveErr;
         dateFilter.value = ""; // volta a usar a data de abertura mais recente do novo upload
@@ -3183,14 +3191,14 @@
     return { groups: arr, total: total, hasDetail: !!(detail && detail.detailRows) };
   }
   function cobrancaMessage(g, mode) {
-    var MAX = 25, n = g.items.length, dataTxt = fmtDate(opCtx.cutoffDate);
+    var n = g.items.length, dataTxt = fmtDate(opCtx.cutoffDate);
     var semAnalista = g.name === "Sem analista definido";
     var greet = mode === "reguladora" ? "Olá, equipe " + g.name + "!" : (semAnalista ? "Olá, equipe de Sinistros!" : "Olá, " + firstName(g.name) + "!");
     var intro = mode === "reguladora"
       ? "Temos " + n + " " + plural(n, "processo", "processos") + " em atraso no Workflow de Sinistros de Transporte com vocês (dados de " + dataTxt + "):"
       : (semAnalista ? n + " " + plural(n, "processo em atraso está", "processos em atraso estão") + " sem analista definido no Workflow de Sinistros de Transporte (dados de " + dataTxt + "):"
         : "Você tem " + n + " " + plural(n, "processo", "processos") + " em atraso no Workflow de Sinistros de Transporte (dados de " + dataTxt + "):");
-    var lines = g.items.slice(0, MAX).map(function (it) {
+    var lines = g.items.map(function (it) {
       var outros = it.analistas.filter(function (n) { return normTxt(n) !== normTxt(g.name); });
       var suf = mode === "reguladora" ? (it.analistas.length ? " (analista: " + it.analistas.join(", ") + ")" : "") : (outros.length ? " (compartilhado com " + outros.join(", ") + ")" : "");
       return "• " + (it.processo ? it.processo : "processo") + (it.cliente ? " – " + it.cliente : "") + " – " + it.dias + " " + plural(it.dias, "dia", "dias") + " em aberto" + suf;
@@ -3200,7 +3208,7 @@
       var fx = [["mais de 60 dias em aberto", function (d) { return d > 60; }], ["de 31 a 60 dias em aberto", function (d) { return d > 30 && d <= 60; }], ["até 30 dias em aberto", function (d) { return d <= 30; }]];
       lines = fx.map(function (f) { return [g.items.filter(function (it) { return f[1](it.dias); }).length, f[0]]; })
         .filter(function (x) { return x[0]; }).map(function (x) { return "• " + x[0] + " " + plural(x[0], "processo", "processos") + ": " + x[1]; });
-    } else if (n > MAX) lines.push("• … e mais " + (n - MAX) + " no painel.");
+    }
     var close = mode === "reguladora" ? "Pedimos um retorno sobre o andamento e, se faltar algo, quais documentos estão pendentes. Obrigado!" : (semAnalista ? "Precisamos definir um responsável para cada um. Obrigado!" : "Pode me dar um retorno sobre o andamento de cada um? Obrigado!");
     return [greet, "", intro, ""].concat(lines).concat(["", close]).join("\n");
   }
@@ -3223,7 +3231,10 @@
       list.querySelectorAll(".cob-copy").forEach(function (bt) { bt.addEventListener("click", function () { copyText(r.groups[+bt.getAttribute("data-i")] && cobrancaMessage(r.groups[+bt.getAttribute("data-i")], cobMode), "Mensagem copiada."); }); });
       list.querySelectorAll(".cob-mail").forEach(function (bt) { bt.addEventListener("click", function () {
         var g = r.groups[+bt.getAttribute("data-i")], msg = cobrancaMessage(g, cobMode);
-        var url = "mailto:?subject=" + encodeURIComponent("Processos de sinistro em atraso — " + g.name) + "&body=" + encodeURIComponent(msg.length > 1700 ? msg.slice(0, 1700) + "\n…" : msg);
+        var longa = msg.length > 1700;
+        // programas de e-mail cortam mensagens longas: copia o texto inteiro para colar
+        if (longa) copyText(msg, "Lista completa copiada. Cole no corpo do e-mail (Ctrl+V).");
+        var url = "mailto:?subject=" + encodeURIComponent("Processos de sinistro em atraso — " + g.name) + "&body=" + encodeURIComponent(longa ? "" : msg);
         window.location.href = url;
       }); });
       body.querySelector("#cobAll").onclick = function () { copyText(r.groups.map(function (g) { return "=== " + g.name + " ===\n" + cobrancaMessage(g, cobMode); }).join("\n\n"), "Todas as mensagens copiadas."); };
