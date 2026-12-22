@@ -738,6 +738,9 @@
   .cob-title { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
   .cob-title span { font-size: var(--fs-xs); color: var(--fg-3); }
   .cob-text { width: 100%; font-size: var(--fs-sm); line-height: 1.5; padding: 10px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--surface-2); color: var(--fg); resize: vertical; }
+  .cob-text { max-height: 250px; overflow: auto; overflow-wrap: anywhere; resize: vertical; }
+  .cob-text a { color: var(--c-info); font-weight: 600; text-underline-offset: 2px; }
+  :root[data-theme="dark"] .cob-text a { color: var(--info-ink); }
   .cob-btns { display: flex; gap: 8px; margin-top: 8px; }
   .cob-empty, .cob-warn { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-size: var(--fs-sm); margin-bottom: 12px; }
   .cob-empty { background: var(--ok-soft); color: var(--ok-ink); }
@@ -3201,7 +3204,7 @@
     var lines = g.items.map(function (it) {
       var outros = it.analistas.filter(function (n) { return normTxt(n) !== normTxt(g.name); });
       var suf = mode === "reguladora" ? (it.analistas.length ? " (analista: " + it.analistas.join(", ") + ")" : "") : (outros.length ? " (compartilhado com " + outros.join(", ") + ")" : "");
-      return "• " + (it.processo ? it.processo : "processo") + (it.cliente ? " – " + it.cliente : "") + " – " + it.dias + " " + plural(it.dias, "dia", "dias") + " em aberto" + suf;
+      return "• " + (it.processo ? it.processo : "processo") + (it.cliente ? " – " + it.cliente : "") + " – " + it.dias + " " + plural(it.dias, "dia", "dias") + " em aberto" + suf + (it.processo ? " – " + lecomUrl(it.processo) : "");
     });
     if (!g.items.some(function (it) { return it.processo; })) {
       // sem a lista de processos: resumo por tempo em aberto, em vez de linhas sem numero
@@ -3211,6 +3214,26 @@
     }
     var close = mode === "reguladora" ? "Pedimos um retorno sobre o andamento e, se faltar algo, quais documentos estão pendentes. Obrigado!" : (semAnalista ? "Precisamos definir um responsável para cada um. Obrigado!" : "Pode me dar um retorno sobre o andamento de cada um? Obrigado!");
     return [greet, "", intro, ""].concat(lines).concat(["", close]).join("\n");
+  }
+  // mesma mensagem em HTML: o numero do processo vira o link e o endereco por extenso some
+  function cobrancaHtml(msg) {
+    var base = lecomUrl("");
+    return msg.split("\n").map(function (l) {
+      var i = l.lastIndexOf(" – " + base), m = i > 0 ? l.match(/^• (.+?) – /) : null;
+      if (!m) return esc(l);
+      return '• <a href="' + esc(l.slice(i + 3)) + '" target="_blank" rel="noopener" title="Abrir na Lecom">' + esc(m[1]) + "</a>" + esc(l.slice(2 + m[1].length, i));
+    }).join("<br>");
+  }
+  // copia com links clicaveis (Outlook, Teams); onde nao der, copia o texto com o endereco
+  function copyCobranca(msg, okMsg) {
+    function plain() { copyText(msg, okMsg); }
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.write || !window.ClipboardItem) return plain();
+      navigator.clipboard.write([new ClipboardItem({
+        "text/plain": new Blob([msg], { type: "text/plain" }),
+        "text/html": new Blob([cobrancaHtml(msg)], { type: "text/html" })
+      })]).then(function () { toast(okMsg); }, plain);
+    } catch (e) { plain(); }
   }
   function openCobranca() {
     if (!opCtx) { toast("Envie uma planilha para usar a cobrança."); return; }
@@ -3224,20 +3247,20 @@
       r.groups.forEach(function (g, i) {
         var msg = cobrancaMessage(g, cobMode);
         h += '<div class="cob-block"><div class="cob-title"><strong>' + esc(g.name) + '</strong><span>' + g.items.length + ' ' + plural(g.items.length, "processo", "processos") + '</span></div>' +
-          '<textarea class="cob-text" readonly rows="' + Math.min(12, msg.split("\n").length + 1) + '" data-i="' + i + '">' + esc(msg) + '</textarea>' +
+          '<div class="cob-text" tabindex="0" role="region" aria-label="Mensagem para ' + esc(g.name) + '">' + cobrancaHtml(msg) + '</div>' +
           '<div class="cob-btns"><button type="button" class="secondary cob-copy" data-i="' + i + '">' + icoSpan("clipboard") + ' Copiar</button><button type="button" class="secondary cob-mail" data-i="' + i + '">' + icoSpan("send") + ' Abrir e-mail</button></div></div>';
       });
       list.innerHTML = h;
-      list.querySelectorAll(".cob-copy").forEach(function (bt) { bt.addEventListener("click", function () { copyText(r.groups[+bt.getAttribute("data-i")] && cobrancaMessage(r.groups[+bt.getAttribute("data-i")], cobMode), "Mensagem copiada."); }); });
+      list.querySelectorAll(".cob-copy").forEach(function (bt) { bt.addEventListener("click", function () { copyCobranca(r.groups[+bt.getAttribute("data-i")] && cobrancaMessage(r.groups[+bt.getAttribute("data-i")], cobMode), "Mensagem copiada."); }); });
       list.querySelectorAll(".cob-mail").forEach(function (bt) { bt.addEventListener("click", function () {
         var g = r.groups[+bt.getAttribute("data-i")], msg = cobrancaMessage(g, cobMode);
         var longa = msg.length > 1700;
         // programas de e-mail cortam mensagens longas: copia o texto inteiro para colar
-        if (longa) copyText(msg, "Lista completa copiada. Cole no corpo do e-mail (Ctrl+V).");
+        if (longa) copyCobranca(msg, "Lista completa copiada. Cole no corpo do e-mail (Ctrl+V).");
         var url = "mailto:?subject=" + encodeURIComponent("Processos de sinistro em atraso — " + g.name) + "&body=" + encodeURIComponent(longa ? "" : msg);
         window.location.href = url;
       }); });
-      body.querySelector("#cobAll").onclick = function () { copyText(r.groups.map(function (g) { return "=== " + g.name + " ===\n" + cobrancaMessage(g, cobMode); }).join("\n\n"), "Todas as mensagens copiadas."); };
+      body.querySelector("#cobAll").onclick = function () { copyCobranca(r.groups.map(function (g) { return "=== " + g.name + " ===\n" + cobrancaMessage(g, cobMode); }).join("\n\n"), "Todas as mensagens copiadas."); };
     }
     body.querySelector("#cobMode").addEventListener("change", function (e) { cobMode = e.target.value; render(); });
     render();
