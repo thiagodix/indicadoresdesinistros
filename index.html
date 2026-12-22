@@ -354,6 +354,8 @@
   .status-msg.ok { background: var(--ok-soft); }
   .status-msg.warn { background: var(--warn-soft); }
   .status-msg button.secondary { height: 26px; }
+  #content > .status-msg { padding-left: 0; padding-right: 0; }
+  #content > .status-msg.err, #content > .status-msg.ok, #content > .status-msg.warn { margin: 10px 0 14px; padding: 10px 12px; }
 
   /* ---------- títulos de seção ---------- */
   .section-title {
@@ -1897,7 +1899,7 @@
           db.collection("backlog_snapshots").add(payloadToSave).then(function () {
             setBacklogStatus(items.length + " itens processados e salvos.", "ok");
           }).catch(function (err) {
-            setBacklogStatus("Processado, mas falhou ao salvar: " + (err && err.message ? err.message : err), "err");
+            setBacklogStatus("O backlog aparece só nesta aba: o banco recusou a gravação e ele some ao recarregar a página. Motivo: " + (err && err.message ? err.message : err), "err");
           });
         });
       } catch (err) {
